@@ -1,0 +1,16 @@
+# Per-arch behavior defaults for the gfx1030 (RDNA2, Navi 21) HIP build.
+# Same convention as gfx1100/sm_*: only -DC29_*_DEFAULT= lines belong here; they
+# reach the BASELINE TUs via build_one_hip in build.sh.
+#
+# RDNA2 notes that matter for this pipeline (all handled in code, recorded here
+# so the next person does not have to rediscover them):
+#   * no native match-any: hip_compat maps __match_any_sync to a 32-step shuffle
+#     ladder, so p80's per-edge-claim default (C29_R0_NOAGG=1 under HIP) applies.
+#   * L2 is 128 MB Infinity Cache, larger than gfx1100's 96 MB, so the 16 K-stream
+#     pass-2 scatter (p187) may amortize differently. Unmeasured on this arch.
+#   * wave32, so the same 0xffffffff lane-mask kernels are valid.
+#
+# One pipelined context by default: the p188 gate measures k=1 vs k=2 on the same
+# card (16 GB 6800/6900, 12 GB 6700 XT). Flip to 2 only on a measured win; the
+# runtime already falls back to k=1 loudly when the second context does not fit.
+-DC29_CONTEXTS_DEFAULT=1

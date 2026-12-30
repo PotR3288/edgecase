@@ -1,0 +1,14 @@
+# Per-arch behavior defaults for the gfx1101 (RDNA3, Navi 32) HIP build.
+# Same convention as gfx1100/sm_*: only -DC29_*_DEFAULT= lines belong here; they
+# reach the BASELINE TUs via build_one_hip in build.sh.
+#
+# No per-kernel tuning here on purpose: nothing has been measured on this arch
+# yet beyond the p188 identity/rate gate, and gfx1100's numbers do not transfer
+# (same rule as the sm_86 file: deltas transfer, absolutes do not).
+#
+# One pipelined context by default. The p188 gate measures k=2 on the same card
+# (16 GB 7800 XT / 12 GB 7700 XT); flip this line to 2 only if that run shows a
+# win. The runtime falls back to k=1 cleanly when VRAM does not allow the second
+# context ("[contexts] requested=2 granted=1 reason=vram"), so raising it later is
+# a one-line, low-risk change.
+-DC29_CONTEXTS_DEFAULT=1

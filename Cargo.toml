@@ -1,0 +1,86 @@
+[package]
+name = "edgecase"
+version = "0.5.4"
+edition = "2024"
+# Verified floor: the tari crates declare rust-version 1.93.0 (edition 2024),
+# so cargo +1.88 rejects the tree; +1.93.0 builds it and the suite passes.
+rust-version = "1.93"
+description = "Ground-up Cuckaroo29 (Tari) GPU miner: pulls work from a Tari base node over gRPC, solves on CUDA, submits blocks."
+license = "BSD-3-Clause"
+
+# Tari crates come from public upstream (tari-project/tari), pinned to a tag:
+# no deploy key needed (BSD-3-Clause host; no source-offering obligation
+# clause; the public URL and rev are kept for reproducibility).
+# Bump deliberately when tracking a newer release.
+#
+# minotari_app_grpc (the base-node client) and tari_core /
+# tari_node_components / minotari_app_utilities are not in [dependencies]:
+# the vendored-proto tonic client in src/grpc_client.rs (proto/ + build.rs),
+# local protocol code in src/work.rs (wallet parse, output/kernel conversions,
+# mining hash) and transaction-components' ConsensusManager replace them.
+# They are not dependencies at all: the oracle harness that re-captured golden
+# vectors through the upstream client/code path lives outside this tree.
+# tari_common stays a DIRECT dep on purpose:
+# ConsensusManager::builder takes tari_common::configuration::Network by value
+# and transaction_components does not re-export it, so routing around it would
+# add indirection with zero tree benefit (the crate is in the graph
+# transitively via tari_transaction_components either way).
+[dependencies]
+tari_common = { git = "https://github.com/tari-project/tari.git", rev = "v6.3.0" }
+tari_common_types = { git = "https://github.com/tari-project/tari.git", rev = "v6.3.0" }
+tari_transaction_components = { git = "https://github.com/tari-project/tari.git", rev = "v6.3.0" }
+# BlocksHashDomain tag type for the local mining_hash (src/work.rs), already
+# in the tree transitively via tari_transaction_components; direct dep adds no
+# new compilation.
+tari_hashing = { git = "https://github.com/tari-project/tari.git", rev = "v6.3.0" }
+
+tokio = { version = "1", features = ["full"] }
+tonic = "0.13"   # must match upstream's tonic (generated client types are version-bound)
+# The vendored-proto codegen emits `::prost::...` absolute paths, so prost must
+# be a DIRECT dep of this crate (not just dev). Version pinned to the one tonic
+# 0.13 already uses, so no re-resolution.
+prost = "0.13"
+# Local coinbase-output -> proto conversion (src/work.rs::grpc_output_with_payref,
+# a verbatim copy of minotari_app_grpc's): borsh for the covenant field, and
+# tari_utilities' ByteArray trait for the byte-array accessors. Both already in
+# the tree transitively, so direct deps add no new compilation.
+borsh = "1"
+tari_utilities = "0.10"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+# BLAKE2b-256 for pool share submission (result field), same construction as
+# the fork's cuckaroo difficulty: Blake2b::<U32>, unkeyed, 32-byte digest.
+blake2 = "0.10"
+generic-array = "0.14"
+
+# Config file (TOML) + hot-reload, mirroring xtminer's conventions:
+toml = "0.8"
+arc-swap = "1"
+# Shared host infrastructure (BSD-3, the same terms as this crate): config
+# util, HTTP API core, config watcher, notifications, stratum framing. Pinned by
+# rev so both miners build identical code; bump it in the consumer.
+# The `tokio` feature enables nexus::stratum_async (the shared async session
+# core that pool.rs drives; the sync stratum module stays feature-off).
+nexus = { git = "https://github.com/PotR3288/nexus.git", tag = "v0.4.0", features = ["tokio"] }
+libc = "0.2"   # isatty/read for the runtime `h` key toggle (hashrate-only mode)
+
+# Block-found / status notifications (SMTP via lettre), same channel design as xtminer.
+tracing-appender = "0.2"
+
+# Vendored-proto codegen (proto/*.proto -> OUT_DIR, consumed by src/grpc_client.rs).
+[build-dependencies]
+tonic-build = "0.13"   # must match the tonic version above; generated client types are version-bound
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+
+[dev-dependencies]
+# wizard/check tests: temp dirs for atomic config writes.
+tempfile = "3"

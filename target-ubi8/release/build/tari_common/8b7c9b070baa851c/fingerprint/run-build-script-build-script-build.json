@@ -1,0 +1,1 @@
+{"rustc":18191788662026315183,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[7853582368358757330,"build_script_build",false,15869649531619788300]],"local":[{"RerunIfEnvChanged":{"var":"TARI_TARGET_NETWORK","val":null}},{"RerunIfEnvChanged":{"var":"CARGO_CFG_TARI_TARGET_NETWORK","val":null}}],"rustflags":[],"config":0,"compile_kind":0}

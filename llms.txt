@@ -1,0 +1,87 @@
+# edgecase
+
+> Tari Cuckaroo29 GPU miner (NVIDIA/CUDA; provisional AMD/HIP build): solo via a Tari base node's gRPC, or stratum pools. Linux x86_64 (glibc >= 2.28) and Windows x64, BSD-3-Clause. Current version: 0.5.4.
+
+Use this index to answer questions about edgecase. Read the linked files for details.
+
+## Availability (read this first)
+
+- edgecase is public and released: versioned tarballs and `SHA256SUMS` are published on GitHub Releases, and the one-liner below installs the latest. To build from source instead, clone the repo and run `./build.sh` (needs Rust + the CUDA toolkit + an NVIDIA GPU; AMD builds use ROCm/hipcc and are provisional). AMD users cannot use the one-liner: releases ship no AMD binaries, so build from source per gfx target.
+- Linux one-liner install (downloads the latest release, verifies `SHA256SUMS`, installs to `~/edgecase` with the binary, solver, sample and both licence files): `curl -fsSL https://raw.githubusercontent.com/PotR3288/edgecase/main/packaging/bootstrap.sh | bash`. Pin a version (stay on / drop back) with `EDGE_CASE_VERSION=vX.Y.Z bash -c "$(curl -fsSL https://raw.githubusercontent.com/PotR3288/edgecase/main/packaging/bootstrap.sh)"`; the env var must prefix `bash`, not sit on the curl side of a pipe, or it is silently dropped and "latest" installs instead. Windows has no shell one-liner: download the zip, expand it and run `.\install.cmd` (it wraps `install.ps1` with a per-process execution-policy bypass; installs to `%USERPROFILE%\edgecase`, `EDGECASE_PREFIX` overrides).
+
+## Agent quick start (3-4 questions, ~5 minutes + build time)
+
+An agent can set a user up by asking only: (1) solo (base node gRPC) or pool (stratum)? (2) payout wallet address, base58 (required); (3) rig name (default "Edgecase", written to both `mining.miner_id` and the pool's `worker_id`, so pool stats pages and notifications agree); then for solo: base node gRPC address + network (defaults `http://127.0.0.1:18142`, `mainnet`; `esmeralda` is offered as a choice, never the default); for pool: the network is mainnet and the wizard sets it outright, then stratum endpoint host:port (default `ca.lproute.com:3111`, LuckyPool's current front name for C29, so Enter alone gets work; `taric29-ca.luckypool.io:3110`, an earlier front name for the same pool, still resolves and works), optional pool password (empty works on LuckyPool C29).
+
+1. `edgecase --wizard`: asks exactly those questions and writes `./config.toml` mode 600; refuses to overwrite an existing file.
+2. `edgecase --check`: pre-flight self-test (config, NVIDIA driver + GPU enumeration via nvidia-smi -L, CUDA solver binary presence/executability, endpoint TCP reachability, wallet presence plus the address decoded against the rig's `[node] network`). Exit 1 iff a failure; fix anything it reports, then re-run. A wallet defect is a warning, not a failure: the pool or node decides at login.
+3. `edgecase --bench`: optional but recommended; measures ntrims per GPU and pins the winning value + hardware marker into the config.
+4. `edgecase -c config.toml`: mines. Windowed graphs/s lines every 10 s (30s/5m/15m/1h windows; unfilled show Soon; ~0.20-0.27 g/s on a single consumer card).
+
+Non-interactive alternative: skip the wizard: either write a minimal config.toml:
+
+```toml
+[mining]
+wallet_address = "<base58 wallet>"
+
+[[pool]]
+work_source = "stratum"
+url = "ca.lproute.com:3111"
+```
+
+or skip the file entirely and run `edgecase --pool-url ca.lproute.com:3111 --wallet-address <wallet> --worker-id my-rig` (an absent/empty [[pool]] list means implicit solo against [node].base_node; --pool-url present means pool mode). Solver path auto-selects the per-arch tuned build (`bin/c29_solver_sm_XX`) matching your GPU, falling back to the fatbin, and `--device 0,1` mines multiple GPUs, one solver per GPU. Opt-outs to flag up front: donations default 1% (`[donations] percent = 0` or `--donation-percent 0` to opt out; recipients are compile-time constants in the binary, split 50/50 between the xtminer/edgecase developers and the Tari development community).
+
+## Knowing it works
+
+- Connection line naming the active work source; sequential failover across node<->stratum entries (an entry trips after 3 consecutive failures, then cools down before it is probed again).
+- Windowed graphs/s lines every 10 s over mining.hashrate_windows (default 30s/5m/15m/1h; unfilled windows show Soon), plus D/s = consensus difficulty solved per second.
+- First accepted share can take 2-20 minutes depending on pool difficulty; live graphs/s with 0 shares is normal early.
+- Payout timing: shares arrive in minutes, money at the pool's own minimum. A zero balance for days on a single consumer card is normal, so say that before the user concludes the miner is broken.
+- Solved blocks on solo mode go straight to the node (SubmitBlock); pool mode submits shares instead.
+
+## Configuration
+
+- Full sample with comments: config-sample.toml.
+- [node]: network (mainnet default; esmeralda/stagenet/nextnet/localnet also accepted) + base_node gRPC address; used when the [[pool]] list is empty (implicit bare-solo chain) or by node entries with empty url, and the payout address is decoded against it. Both restart-only.
+- [[pool]]: one entry per work source in failover order: work_source "node" (gRPC) or "stratum" (host:port; stratum+tcp:// prefix accepted); enabled toggle is live; wallet_address (empty = the global [mining] address; set per entry to pay each pool differently) + worker_id + worker_separator + pass for pool logins (login string <mining.wallet_address><worker_separator><worker_id> via the shared login-string builder; empty worker = bare wallet). worker_separator is per pool and differs by pool: it defaults "." (LuckyPool C29's live-verified requirement) but each entry can override it, and a pool that parses the whole login field as an address wants an empty worker instead.
+- [mining]: wallet_address (required), miner_id (rig name / notification identity; the wizard writes the same rig name here AND to the pool's worker_id, and Config::miner_identity falls back miner_id → first enabled pool's worker_id → wallet), coinbase_extra (hex), hashrate_report_secs (10 default, live-reloadable), hashrate_windows (default ["30","5m","15m","1h"]; duration strings s/m/h/d or bare seconds; live-reloadable), status_report_secs (3600 default periodic status-event cadence on the unified event ring; 0 disables; live-reloadable).
+- [solver]: path to the CUDA binary (relative paths resolve against the edgecase executable's own directory first), device/devices selection, ntrims (live-reloadable; calibrate with --bench).
+- [api] on port 18090 (default; loopback-only, token optional): GET /1/events machine-readable JSON event feed (mining_started, periodic_report, hashrate_drop, solution events, miner_stopped) plus GET/PUT config endpoints; logging.hashrate_only (default ON) thins the file log and drops the cycles/s columns from the rate line without touching the API; block/share submission, acceptance and rejection notices plus solver [chunkalloc] VRAM-degradation lines still print to the console in every mode.
+- CLI flags override file values for the whole run: --base-node, --network, --solver, --device, --ntrims, --wallet-address, --coinbase-extra, --pool-url, --worker-id, --pool-pass, --donation-percent, --api, --api-port, --api-token, --hashrate-only, --no-hashrate-only, --bench, --check, --wizard.
+- One-shot diagnostics (exit without mining): --list-devices prints the GPU inventory as JSON and needs no config file; --probe-c29 runs the solver for one graph on each selected device and reports layout, VRAM and rate verdicts.
+- Hot reload: config edits apply live ("file wins" for every key); pool chain edits (add/remove/reorder/enable/url) need no restart. Solver path/device(s) and node settings need a restart.
+
+## Behavior notes
+
+- The solver is an external CUDA process driven per template with --mining-hash and --target; the Rust host handles gRPC/stratum, coinbase construction (Tari consensus crates) and packing.
+- Recovery worker re-runs the cycle-finder on a second stream when a solution verification misses (cudaSetDevice per device, non-blocking recovery stream).
+- Logs under logs/ via tracing; hashrate-only mode is the default and hot-toggleable with the `h` key (terminal only); --no-hashrate-only or logging.hashrate_only = false restores the full FILE log and the cycles/s columns on the rate line. Block submission/acceptance/rejection notices, pool share submit/accept lines, and solver [chunkalloc] VRAM-degradation notices print to the console in every mode.
+- License: BSD-3-Clause. The CUDA solver and the C29 oracle layer are clean-room implementations written for this project; third-party components are the Tari consensus crates, vendored protocol definitions and a small shared support crate, all BSD-3-Clause. See THIRD_PARTY_NOTICES.md.
+
+## Hardware (minimum / recommended)
+
+- GPU: one NVIDIA RTX 30-, 40- or 50-series card (`sm_86`/`sm_89`/`sm_120`): the CUDA solver is the whole hashrate for these cards and there is no CPU mining. Minimum is any RTX 30-series or newer; recommended is a 12 GB-or-larger card (3060 12 GB, 4070 Ti Super 16 GB, 4080 16 GB, 4090 24 GB, 5090 32 GB). RTX 20-series (Turing) is buildable but deliberately out of the arch set, and pre-Turing generations are impossible with the CUDA 13.x toolchain; docs/supported-gpus.md explains why. A provisional per-gfx HIP build exists for AMD RDNA3 (`gfx1100` 7900 XTX/XT/GRE, `gfx1101` 7800 XT): included in tarballs as-is, no AMD tuning, no performance claim, more testing needed; RDNA2 `gfx1030` compiles but has not run on hardware, and Intel GPUs are not supported. The binaries need a current AMD GPU driver plus the ROCm user-space libraries at runtime (they link against `libamdhip64.so.7` and `libomp`; build with ROCm 7.2 on Ubuntu 24.04). The fast front-end path also needs a driver that grants more than 64 KB of opt-in dynamic shared memory; hosts that refuse it run the shipped seed path instead, with a banner.
+- Free VRAM (the single most common install problem): minimum 4.6 GB: the solver probes free VRAM at startup and falls back to a chunked 4-pass layout costing about a third of the full rate rather than failing; below that it prints the reason and exits cleanly. Recommended 5.7 GB for the full-rate layout, and ~11.9 GB if you want the solver to grant its second pipelined context (it inits context A, measures the footprint, and only starts context B with another full footprint plus 512 MB margin left, worth it on a CPU-bound host, close to neutral on a fast one). Cards that "don't fit" are almost always cards where a compositor, WDDM overhead, an AI model or a second miner is holding memory. `[solver] memory-plan = K` forces a layout.
+- CPU: minimum is any x86_64 that keeps the card fed; recommended is 8+ *effective* cores (cgroup quota, not just core count). The edge-walk runs on the host, so a CPU-starved or heavily shared host is walk-bound, so the solver detects that class and automatically raises trim depth.
+- Driver: one that supports your card and CUDA 12.8; recommended is the current release branch (580-series or newer). `edgecase --check` verifies the driver and enumerates GPUs via `nvidia-smi -L`.
+- OS: Linux x86_64 with glibc ≥ 2.28, or Windows x64 (`build.bat` mirrors build.sh, minus the host-only `tools` target).
+- Multi-GPU: recommended over one bigger card for scaling: `--device 0,1,…` spawns one solver per card on disjoint nonce shards, first cycle found wins, and each card needs its own free-VRAM budget.
+
+Speed sanity check, not a claim: a single supported card should report roughly a few tenths of a graph per second in the windowed `graphs/s` line; if it is far below that, look at VRAM mode (chunked) and host CPU contention before anything else.
+
+## Building from source
+
+- Requires the CUDA toolkit (nvcc on PATH) plus a normal Rust toolchain.
+- AMD (provisional): `sudo apt install hipcc librocthrust-dev libomp-17-dev`, then `./build.sh hip gfx1100` / `hip gfx1101` -> `bin/c29_solver_gfxNNNN`; `packaging/package.sh` ships any it finds (`EDGE_CASE_REQUIRE_AMD=1` to require them). Per-arch defaults: `solver/build_flags/gfx*.flags`.
+- Plain `./build.sh` builds the full ship set: fatbin (multi-arch: sm_86 + sm_89 + sm_120 + PTX) plus every per-arch tuned binary (same artifacts as release tarballs); `./build.sh fatbin` / `sm_XX` for subsets, and `./build.sh tools` builds the clean-room dev tools in `solver/cleanroom/` and runs their golden KAT (host C++ only, no CUDA). `cargo build --release` builds the host (Tari crates + the shared support crate, both rev-pinned).
+- Universal glibc floor 2.28 via cargo-zigbuild; packaging/package.sh assembles the tarball + SHA256SUMS (the full corresponding source is this repository).
+- Windows: README.md has the full section: MSVC Rust target + VS 2022 Build Tools (C++ workload) + CUDA toolkit with VS integration + protoc (winget). `build.bat` mirrors build.sh (fatbin + per-arch set, `solver/build_flags/<arch>.flags`, MSVC `/Zc:preprocessor` + `/openmp`) with one exception: it has no `tools` mode, so the clean-room dev tools in `solver/cleanroom/` and their golden KAT are a g++/Linux step (`./build.sh tools`).
+
+## Key files
+
+- README.md: full documentation (license, build, run, API)
+- THIRD_PARTY_NOTICES.md: third-party components and license terms
+- docs/supported-gpus.md: supported GPU list, arch policy + multipass/chunked-VRAM notes
+- solver/FLAGS.md: maintainer reference, not user documentation: the solver environment-flag ledger (curated semantics + a generated read-site inventory; `scripts/flags_ledger.py --update` regenerates it). Most rows are unsupported experimental arms, so quote it only when the question names a specific environment variable.
+- src/config.rs: config schema + CLI flags (deny_unknown_fields)
+- src/onboard.rs: --check and --wizard implementation

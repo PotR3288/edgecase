@@ -1,0 +1,12 @@
+cargo:rerun-if-env-changed=TARI_TARGET_NETWORK
+cargo:rerun-if-env-changed=CARGO_CFG_TARI_TARGET_NETWORK
+cargo::rustc-check-cfg=cfg(tari_target_network_testnet)
+cargo::rustc-check-cfg=cfg(tari_target_network_nextnet)
+cargo::rustc-check-cfg=cfg(tari_target_network_mainnet)
+cargo:warning=TARI_TARGET_NETWORK is not set; defaulting to testnet
+cargo:rustc-cfg=tari_target_network_testnet
+tari_feature:Building for TestNet
+tari_feature:These features are ACTIVE on mainnet (no special code handling is done)
+tari_feature:End of ACTIVE feature list
+tari_feature:These features are DEPRECATED and will never be compiled
+tari_feature:End of DEPRECATED feature list

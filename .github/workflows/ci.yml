@@ -1,0 +1,86 @@
+# Manual/PR quality gate for the Rust host (same shape as xtminer ci.yml).
+# Runs on pull requests and on workflow_dispatch only; main pushes do not
+# spend Actions minutes; run it by hand before tagging.
+# The CUDA solver is not built here: release.yml compiles it at tag time in a
+# nvidia/cuda container (fatbin + per-arch), and a per-push nvcc leg would add
+# ~15 min of toolkit install/build for little signal. What this enforces on
+# every PR or manual run:
+#   - fmt + clippy (0 warnings, -D warnings) + tests on Linux, stable toolchain
+#   - MSRV 1.93 test leg (rust-version in Cargo.toml; the tari dep tree rejects
+#     anything older, see the rust-version comment in Cargo.toml)
+#   - native Windows MSVC leg: cfg(windows) paths are compiled and tested under
+#     real MSVC on every run, not just at release time.
+# Tests that need a live node or python3 probes self-skip when
+# their env gate is absent; the Linux runner (Ubuntu 24.04) ships python3 for
+# the orphan-guard test.
+
+name: ci
+
+on:
+  pull_request: {}
+  workflow_dispatch: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v5
+
+      # build.rs runs prost-build codegen over the vendored proto, which needs
+      # protoc; the self-hosted runner has it
+      # preinstalled, so this step is a no-op safety net (same package as
+      # release.yml).
+      - name: Install protoc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy (stable)
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: test (stable)
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: cargo test
+
+      - name: MSRV 1.93
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          rustup toolchain install 1.93 --profile minimal
+          cargo +1.93 test
+
+  windows-msvc:
+    runs-on: [self-hosted, Windows]
+    steps:
+      - uses: actions/checkout@v5
+
+      # build.rs runs prost-build codegen over the vendored proto, which needs
+      # protoc; the self-hosted Windows box doesn't have
+      # it preinstalled. Pinned release for reproducibility, era-matched to
+      # the prost-build 0.11 in the tari dep tree (Linux leg gets apt's 3.21.x).
+      - name: Install protoc
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/protocolbuffers/protobuf/releases/download/v25.3/protoc-25.3-win64.zip" -OutFile protoc.zip
+          Expand-Archive protoc.zip -DestinationPath protoc-bin
+          Add-Content -Value "$PWD\protoc-bin\bin" -Path $env:GITHUB_PATH
+
+      - name: clippy (MSVC)
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        shell: pwsh
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: test (native Windows, MSVC)
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        shell: pwsh
+        run: cargo test

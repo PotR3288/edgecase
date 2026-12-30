@@ -1,0 +1,6 @@
+# Per-arch behavior DEFAULTS for the baseline solver TUs (c29_solver.cu & co).
+# One flag per line; '#' starts a comment. Only the defines the baseline TUs
+# actually consume live here; flags that tuned the removed vendored kernels
+# went with them.
+# Read by build.sh build_one(); single-arch builds only.
+-DC29_CONTEXTS_DEFAULT=2

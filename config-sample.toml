@@ -1,0 +1,158 @@
+# edgecase sample configuration. Copy to ./config.toml and edit.
+#
+# REQUIRED BEFORE THE FIRST RUN: set [mining] wallet_address (in the [mining]
+# section below) to your own base58 Tari payout address. That wallet is the
+# default for every pool: a stratum entry logs in with <wallet_address> +
+# worker_separator + worker_id, and an empty wallet refuses to start rather than
+# mining shares that pay nobody. A pool can pay somewhere else by setting its own
+# wallet_address. `--wizard` asks for the global one.
+#
+# Layout follows xmrig's rule: a setting lives where its effect lives.
+#   [node]        base node + network (fallback for node entries with empty url)
+#   [[pool]]      ordered work-source chain (node entries = solo gRPC, stratum = pools)
+#   [solver]      CUDA solver binary, devices, trim tuning
+#   [bench]       startup ntrims benchmark + hardware marker
+#   [mining]      wallet, miner identity, coinbase extras, run limits, hashrate line
+#   [logging]     log level, hashrate-only mode
+#   [api]         xmrig-compatible HTTP API
+#   [centcom]     optional fleet management (managed config + heartbeat)
+#   [donations]   donation percentage (recipients hard-coded)
+#
+# Every key is optional (built-in defaults fill the gaps) EXCEPT address,
+# miner_id and token inside [centcom], which are required when that section is
+# present. CLI flags override file values for the whole run: --config,
+# --base-node, --network, --solver, --device, --ntrims, --wallet-address,
+# --coinbase-extra, --pool-url, --worker-id, --pool-pass, --donation-percent,
+# --api, --api-port, --api-token, --hashrate-only, --no-hashrate-only,
+# --bench, --check, --wizard.
+
+# ── Node ────────────────────────────────────────────────────────────────
+# Both keys require a RESTART to change (the gRPC channel and consensus
+# manager are built once at startup). Unused by stratum [[pool]] entries,
+# the pool builds blocks server-side, so no base node is contacted.
+[node]
+base_node = "http://127.0.0.1:18142"  # gRPC address, not the xmrig_proxy HTTP port
+network = "mainnet"                   # mainnet | esmeralda | stagenet | nextnet | localnet; must match the node and the wallet
+
+# ── Work sources (pools) ─────────────────────────────────────────────────
+# Ordered xmrig-style failover chain, with two kinds of [[pool]] entry:
+#   work_source = "node"    direct gRPC to a base node, solo mining (the URL
+#                           is that node's gRPC address; empty = [node].base_node)
+#   work_source = "stratum" pool work: coinbase/GetNewBlock skipped; each job
+#                           carries a target, cycles below it are filtered
+#                           locally and the ones that clear it are submitted as
+#                           shares (live-reloadable); requires a host:port url
+# Absent or empty list = bare solo run against [node].base_node. Old configs
+# need no migration, the single-[pool] section key is simply dropped.
+# Chain edits (add/remove/reorder/enable/url) apply LIVE via the shared
+# failover manager; no restart required.
+# The active entry below mines to a pool, which is how most rigs run. Comment
+# it out (and uncomment the solo entry) to mine directly against a base node.
+[[pool]]
+work_source = "stratum"              # node (solo gRPC) or stratum (pool shares)
+url = "ca.lproute.com:3111"          # stratum: host:port, stratum+tcp:// also accepted; node: that node's gRPC address
+wallet_address = ""                  # empty = [mining] wallet_address; set it to pay THIS pool a different address
+enabled = true                       # standby surgery: false keeps the entry defined but never selected
+# payout: this entry does not carry an address of its own. The wallet in
+# [mining] wallet_address is the login, so fill that in before running.
+worker_id = ""                       # stratum only: login is <mining.wallet_address>.<worker_id>; empty = bare wallet; must not contain the separator (validated at startup)
+worker_separator = "."               # stratum only: separator in that login string, differs by pool
+                                     # (LuckyPool C29 needs "."; other pools may use "/" or none); must not occur in worker_id
+pass = ""                            # stratum only: pool password; empty works on LuckyPool C29
+
+# Solo alternative: swap the entry above for this one.
+# [[pool]]
+# work_source = "node"                # solo gRPC; url empty = [node].base_node
+# url = "http://127.0.0.1:18142"
+# enabled = true
+# worker_id = ""
+# pass = ""
+
+# ── Solver ──────────────────────────────────────────────────────────────
+# `path` and `device(s)` bind hardware → RESTART required. `ntrims` is
+# re-read at every template, so tune it live without restarting.
+[solver]
+# CUDA solver binary. Relative paths resolve against the edgecase executable's
+# own directory (so a release tarball works from any CWD), falling back to the
+# current working directory for repo dev layouts. Absolute paths are used as-is.
+# When left at the default, edgecase auto-selects the per-arch tuned build
+# matching your GPU (bin/c29_solver_sm_XX, carries arch-specific tuning flags)
+# and falls back to the fatbin when none is present or GPUs mix architectures.
+path = "bin/c29_solver"               # multi-arch fatbin: sm_86 + sm_89 + sm_120 (+PTX), one binary, any supported GPU
+device = 0                            # single-GPU fallback when `devices` is empty
+# devices = [0, 1]                    # multi-GPU: one solver per GPU, disjoint nonce shards, first cycle wins
+ntrims = -1                           # trim rounds. -1 = the solver's measured per-arch default: 30 on sm_86/sm_89
+#                                       # and 35 on sm_120, in both offline and pool (stratum) modes; a weak
+#                                       # host (cgroup CPU quota < 8 CPUs) auto-bumps to 35. A concrete value here
+#                                       # wins, and `edgecase --bench` writes the best mean it times per rig.
+# Multi-pass seeding split k (see docs/supported-gpus.md). Unset = the solver's
+# own choice: the static layout when it fits, else the chunked k=4 layout
+# (auto-selected on a card too small for the 5.31 GiB working set). A value > 1
+# makes the solver hash every edge but retain only 1/k of the destination
+# buckets per pass. Only k=4 actually shrinks the footprint (4.58 GiB): k=2/3
+# keep the static layout, so they cost speed without saving VRAM. 1 pins the
+# full-rate static path and will fail to init on a card that cannot hold it.
+# Live on the next solver spawn, like ntrims (hot-reloadable).
+# memory-plan = 1
+
+# Survival telemetry: the solver reads per-stage edge-survival counters so the
+# host can report measured survival + overflow warnings to the log. OFF by
+# default, since the reads stall the solver's pipeline (~10% on sm_86). Diagnostic
+# knob, not a default. Live on the next solver spawn.
+# surv-telemetry = false
+
+# ── Startup benchmark ───────────────────────────────────────────────────
+# Offered at startup when the marker is missing or the CPU/GPU set changed;
+# forced any time with `edgecase --bench`. The winner is written into
+# [solver].ntrims above (live on the next solver spawn). Runs after hardware
+# detection because it drives the solver itself.
+[bench]
+# Example:
+# marker = "AMD Ryzen ... | 32 threads | NVIDIA GeForce RTX 3060 (UUID: GPU-...)"  # written by edgecase; delete/edit to force a re-offer
+ntrims_candidates = [25, 30, 35, 40, 50, 60, 70, 80]   # values timed, graphs/s each, best mean wins (30/35 are the measured per-arch optima)
+graphs_per_point = 24                          # graphs per timing point per GPU (higher = less noise, slower)
+
+# ── Mining ──────────────────────────────────────────────────────────────
+[mining]
+wallet_address = ""                   # required: base58 payout address; empty refuses to start
+# miner_id = "gpu0"                   # notification identity (Miner ID line); empty falls back to the first enabled pool's worker_id, then the wallet. Restart to change
+coinbase_extra = ""                   # optional hex embedded in the coinbase kernel
+hashrate_report_secs = 10             # periodic graphs/s + cycles/s line (unfilled windows show "Soon"); 0 disables; cycles/s columns omitted while logging.hashrate_only is on. LIVE-reloadable
+hashrate_windows = ["30", "5m", "15m", "1h"]   # rolling windows in EVERY report (stdout, API, periodic status event); bare int = seconds, s/m/h/d suffixes ok; sorted narrowest-first; bad entries warned + skipped. LIVE-reloadable
+status_report_secs = 3600             # periodic status event on the unified event ring (GET /1/events; consumed by CentCom); 0 disables; LIVE-reloadable
+
+# ── Logging ─────────────────────────────────────────────────────────────
+[logging]
+level = "info"                        # error | warn | info | debug | trace, applied live on config reload
+hashrate_only = true                  # DEFAULT ON: stdout shows ONLY the rate line + warn/error (submission/acceptance notices stay). LIVE-reloadable + `h` key. false = full log on stdout, or run with --no-hashrate-only
+
+# ── API ─────────────────────────────────────────────────────────────────
+[api]                                 # xmrig-compatible HTTP API (GET /2/summary etc.), loopback only
+enabled = false                       # --api enables it for the run (CLI wins over file)
+port = 18090                          # avoids 18086 (proxy) and 18088 (xtminer) on shared hosts; --api-port overrides for the run
+token = ""                            # Bearer token; empty = no auth (loopback only); set for remote access; --api-token overrides for the run
+
+# ── CentCom (optional fleet management) ──────────────────────────────────
+# Omit the whole section to disable (the default). When present, the miner
+# fetches its managed config document from a PotR3288/centcom instance at
+# startup, merges managed fields over this file (unmanaged local keys
+# survive), re-polls for changes, and posts fleet heartbeats/events. The last
+# successfully fetched document is cached next to config.toml as
+# centcom-cache.json (owner-only 0600; may hold credentials) so a CentCom
+# outage falls back to the cache; with no cache the miner runs on local
+# config alone. address, miner_id and token are REQUIRED when this section is
+# present (no defaults). Plain HTTP only, trusted LAN, no TLS support.
+# [centcom]
+# address = "http://127.0.0.1:8090"      # CentCom service URL
+# miner_id = "gpu0"                      # this miner's profile id (must match the registered miner)
+# token = ""                             # per-miner bearer token from the CentCom GUI
+# poll_secs = 300                        # config re-poll interval in seconds (floor 10)
+# heartbeat_secs = 30                    # fleet-status heartbeat + event-post interval in seconds (floor 10)
+
+[donations]                           # default 1%, set 0 to opt out (live-reloadable; --donation-percent overrides for the run)
+# Percentage of mining units (solo templates or pool sessions) donated, in
+# [0, 100]. Values outside that range are treated as 0 (never donate on a
+# nonsense percentage). Recipients are not configurable: they are hard-coded
+# and split evenly: half to the xtminer/edgecase developers, half to the
+# Tari development community (see README).
+percent = 1

@@ -1,0 +1,30 @@
+# Rust build output
+target/
+
+# Local install / scratch trees
+bin/
+dist/
+miners/
+.hermes/
+
+# Logs
+*.log
+
+# Python bytecode (tools/, scripts/, solver/cleanroom/ harnesses)
+__pycache__/
+*.pyc
+
+# Campaign evidence dumps. These are banked in miner-internal-docs (results/ is
+# tracked there, ~4.8k files) and the raw dumps live on Nextcloud; they are 14G
+# here and were never committed to this repo. Keep them out of `git status`.
+results/
+
+# Build / transfer artifacts
+*.tar
+*.tar.gz
+*.gz
+*.zip
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+/f3_join_sm_120

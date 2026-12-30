@@ -1,0 +1,184 @@
+# Public release: assemble edgecase-vX.Y.Z-linux-x86_64.tar.gz on tag push.
+#
+# Universal-build strategy (glibc floor pinned at link time, not build host):
+#   - Host (Rust):  cargo-zigbuild with target .2.28, binary runs on any
+#     distro with glibc >= 2.28 (Ubuntu 18.04+, Debian 10+, RHEL 8+).
+#   - Solver (CUDA): nvcc in nvidia/cuda:12.8.2-devel-ubi8 (glibc 2.28 base).
+#     CUDA 12.8 is the minimum toolkit that targets sm_120 (Blackwell), and
+#     12.8.1+ ships UBI8 images, so this is the oldest glibc the fatbin can
+#     be built against while keeping the sm_86+sm_89+sm_120 arch set.
+#   Both artifacts therefore share the same floor: glibc >= 2.28.
+#
+# Prerequisites (one-time, repo settings):
+#   - License: the product is BSD-3-Clause and so is every dependency (the Tari
+#     crates come from public upstream, tari-project/tari @ v6.3.0), so a
+#     tarball owes no source offer beyond this public repository.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-package:
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v5
+
+      # ── Host (Rust) ───────────────────────────────────────────────────────
+      - name: Install toolchain + protoc + zigbuild
+        run: |
+          rustup update stable || rustup install stable && rustup default stable
+          sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler
+          rustup target add x86_64-unknown-linux-gnu
+          pip install cargo-zigbuild ziglang
+
+      - name: Build host (release, glibc 2.28 floor)
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28
+
+      - name: Stage host binary for packaging
+        run: cp target/x86_64-unknown-linux-gnu/release/edgecase target/release/edgecase
+
+      # ── Solver (CUDA fatbin sm_86 + sm_89 + sm_120 + PTX@sm_120, plus the
+      #    per-arch tuned builds that carry arch-specific flags) ─────────────
+      - name: Build solver (fatbin + per-arch) in CUDA 12.8 UBI8 container (glibc 2.28)
+        uses: docker://nvidia/cuda:12.8.2-devel-ubi8
+        with:
+          entrypoint: /bin/bash
+          args: >-
+            -c "export PATH=/usr/local/cuda/bin:\\$PATH && nvcc --version | grep release &&
+                bash build.sh fatbin && bash build.sh sm_86 && bash build.sh sm_89 && bash build.sh sm_120"
+
+      # ── Package + publish ────────────────────────────────────────────────
+      - name: Assemble tarball
+        run: ./packaging/package.sh
+
+      - name: Verify package contents
+        run: |
+          TARBALL=$(ls dist/edgecase-v*-linux-x86_64.tar.gz)
+          tar tzf "$TARBALL"
+          rm -rf /tmp/verify && mkdir -p /tmp/verify && tar xzf "$TARBALL" -C /tmp/verify
+          DIR=$(find /tmp/verify -maxdepth 1 -mindepth 1 -type d | head -1)
+          test -x "$DIR/edgecase" || { echo "host binary missing"; exit 1; }
+          test -x "$DIR/bin/c29_solver" || { echo "solver missing"; exit 1; }
+          for arch in sm_86 sm_89 sm_120; do
+            test -x "$DIR/bin/c29_solver_$arch" || { echo "per-arch solver $arch missing"; exit 1; }
+          done
+          test -f "$DIR/config-sample.toml" || { echo "config sample missing"; exit 1; }
+          test -x "$DIR/install.sh" || { echo "install.sh missing"; exit 1; }
+          file "$DIR/edgecase" "$DIR/bin/c29_solver"
+          echo "glibc floors (highest required symbol version):"
+          objdump -T "$DIR/edgecase" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+          objdump -T "$DIR/bin/c29_solver" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: |
+            dist/edgecase-v*-linux-x86_64.tar.gz
+            dist/SHA256SUMS
+
+  # ── Windows: host (MSVC cargo) + solver fatbin (nvcc), packaged as a zip ──
+  build-and-package-windows:
+    runs-on: [self-hosted, Windows]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        run: |
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Install CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.22
+        with:
+          # 12.8 = minimum toolkit that targets sm_120; matches the Linux build.
+          cuda: "12.8.2"
+          method: network
+
+      # ── Host (Rust, MSVC) ────────────────────────────────────────────────
+      - name: Build host (release)
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        shell: pwsh
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      # ── Solver (CUDA fatbin via build.bat; nvcc is on PATH post-install) ──
+      - name: Build solver (fatbin sm_86 + sm_89 + sm_120 + PTX, plus per-arch)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
+          cmd /c build.bat fatbin
+          cmd /c build.bat sm_86
+          cmd /c build.bat sm_89
+          cmd /c build.bat sm_120
+
+      # ── Package + publish ────────────────────────────────────────────────
+      - name: Assemble zip
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
+          $env:EDGE_CASE_SOLVER = "bin\c29_solver.exe"
+          .\packaging\package.ps1
+
+      - name: Verify package contents
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist/edgecase-v*-windows-x86_64.zip | Select-Object -First 1
+          $tmp = Join-Path $env:RUNNER_TEMP "verify"
+          Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          Expand-Archive $zip.FullName -DestinationPath $tmp
+          $dir = Get-ChildItem $tmp -Directory | Select-Object -First 1
+          @("$($dir.FullName)\edgecase.exe", "$($dir.FullName)\bin\c29_solver.exe",
+            "$($dir.FullName)\config-sample.toml") | ForEach-Object {
+            if (-not (Test-Path $_)) { Write-Output "missing: $_"; exit 1 }
+          }
+          foreach ($arch in @("sm_86","sm_89","sm_120")) {
+            $p = "$($dir.FullName)\bin\c29_solver_$arch.exe"
+            if (-not (Test-Path $p)) { Write-Output "missing per-arch solver: $arch"; exit 1 }
+          }
+          & "$env:CUDA_PATH\bin\cuobjdump.exe" --list-elf "$($dir.FullName)\bin\c29_solver.exe"
+          & "$env:CUDA_PATH\bin\cuobjdump.exe" --list-ptx "$($dir.FullName)\bin\c29_solver.exe"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/edgecase-v*-windows-x86_64.zip
+            dist/SHA256SUMS-windows-x86_64.txt
+
+  # -- Publish: one release, one merged checksum manifest --------------------
+  publish:
+    needs: [build-and-package, build-and-package-windows]
+    runs-on: [self-hosted, Linux]
+    steps:
+      - name: Collect artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Merge checksums
+        run: |
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum edgecase-v*-linux-x86_64.tar.gz edgecase-v*-windows-x86_64.zip | tee SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/edgecase-v*-linux-x86_64.tar.gz
+            dist/edgecase-v*-windows-x86_64.zip
+            dist/SHA256SUMS
+          generate_release_notes: true

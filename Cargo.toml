@@ -1,6 +1,6 @@
 [package]
 name = "edgecase"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 # Verified floor: the tari crates declare rust-version 1.93.0 (edition 2024),
 # so cargo +1.88 rejects the tree; +1.93.0 builds it and the suite passes.

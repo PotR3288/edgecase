@@ -99,7 +99,7 @@ Every crate in the resolved dependency graph, including build-time only crates.
 | `dirs-sys-next` | 0.1.2 | MIT OR Apache-2.0 |
 | `displaydoc` | 0.2.7 | MIT OR Apache-2.0 |
 | `doc-comment` | 0.3.4 | MIT |
-| `edgecase` | 0.5.4 | BSD-3-Clause |
+| `edgecase` | 0.5.5 | BSD-3-Clause |
 | `either` | 1.18.0 | MIT OR Apache-2.0 |
 | `encoding_rs` | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | `encoding_rs_io` | 0.1.8 | MIT OR Apache-2.0 |

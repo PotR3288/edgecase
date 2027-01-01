@@ -25,6 +25,23 @@ pub fn parse_network(s: &str) -> Result<tari_common::configuration::Network, Str
     }
 }
 
+/// Splits a wallet that already carries its worker (`<wallet>.<worker>` or
+/// `<wallet>/<worker>`) into the address and the worker, at the last separator.
+///
+/// A base58 Tari address contains neither `.` nor `/`, so the split is
+/// unambiguous and the caller can hand the pool the string it was given. This
+/// exists because pools disagree on the separator — LuckyPool parses the login
+/// field with `.`, Kryptex documents `/` — and the caller already knows which
+/// one it built the string with.
+pub fn split_wallet_worker(wallet: &str) -> (&str, Option<&str>) {
+    match wallet.rfind(['.', '/']) {
+        // A trailing separator is not a worker; leave the string alone so the
+        // address parser reports it rather than silently dropping the suffix.
+        Some(index) if index + 1 < wallet.len() => (&wallet[..index], Some(&wallet[index + 1..])),
+        _ => (wallet, None),
+    }
+}
+
 /// Main configuration structure. Every section is optional in the file and
 /// defaults to built-in values, so an empty config.toml is valid.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -555,7 +572,11 @@ fn default_bench_graphs() -> u32 {
 #[serde(deny_unknown_fields)]
 pub struct MiningConfig {
     /// Wallet payment address (base58) that receives coinbase rewards.
-    /// Required to mine, an empty value is a hard startup error.
+    /// Required to mine, an empty value is a hard startup error. A worker may
+    /// be appended for pool mode — `<address>.<worker>` or `<address>/<worker>`
+    /// — and the login is then sent to the pool verbatim, so the caller keeps
+    /// whichever separator its pool wants; solo mode pays the address part.
+    /// Setting this and a pool `worker_id` together names the worker twice.
     #[serde(default)]
     pub wallet_address: String,
     /// Human-readable miner identity used in notifications (message subjects/
@@ -808,7 +829,14 @@ impl Config {
         }
         match self.enabled_pools().first() {
             Some(p) if !p.worker_id.is_empty() => p.worker_id.clone(),
-            _ => self.mining.wallet_address.clone(),
+            // A wallet that carries its worker (`<wallet>.<worker>`) names the rig just as
+            // well, and the bare address does not.
+            _ => {
+                let (wallet, worker) = split_wallet_worker(&self.mining.wallet_address);
+                worker
+                    .map(str::to_string)
+                    .unwrap_or_else(|| wallet.to_string())
+            }
         }
     }
 
@@ -1017,6 +1045,29 @@ impl Config {
                     } else {
                         &p.worker_separator
                     };
+                    // Two ways to name the worker: in `worker_id` (edgecase joins it with
+                    // `sep`) or already appended to the wallet, which is passed to the pool
+                    // verbatim. Both at once would name the worker twice, and the pool
+                    // would mis-split the login.
+                    let (wallet_body, wallet_worker) =
+                        crate::config::split_wallet_worker(self.wallet_for(p));
+                    if wallet_worker.is_some() && !p.worker_id.is_empty() {
+                        return Err(format!(
+                            "pools[{}] names the worker twice: the wallet already ends in a \
+                             worker ('{}') and worker_id is '{}'; drop one of them",
+                            i,
+                            self.wallet_for(p),
+                            p.worker_id
+                        ));
+                    }
+                    if wallet_worker.is_some() && wallet_body.is_empty() {
+                        return Err(format!(
+                            "pools[{}].wallet_address '{}' is only a worker; put the address \
+                             before the separator",
+                            i,
+                            self.wallet_for(p)
+                        ));
+                    }
                     if p.worker_id.contains(sep) {
                         return Err(format!(
                             "pools[{}].worker_id '{}' contains the login separator '{sep}'; \
@@ -1082,7 +1133,9 @@ pub struct Cli {
     #[arg(long, value_name = "K")]
     pub ntrims: Option<i32>,
 
-    /// Wallet payment address, base58 (overrides mining.wallet_address)
+    /// Wallet payment address, base58 (overrides mining.wallet_address). A
+    /// worker may be appended for pool mode: `<address>.<worker>` or
+    /// `<address>/<worker>` is sent to the pool verbatim.
     #[arg(long)]
     pub wallet_address: Option<String>,
 
@@ -1783,6 +1836,55 @@ mod tests {
         cfg.pool[0].worker_id = "a.b".into();
         let err = cfg.validate_for_mining().unwrap_err();
         assert!(err.contains("'.'"), "{err}");
+    }
+
+    #[test]
+    fn split_wallet_worker_keeps_pool_separators_verbatim() {
+        assert_eq!(split_wallet_worker("WALLET"), ("WALLET", None));
+        assert_eq!(
+            split_wallet_worker("WALLET.Tari-universe"),
+            ("WALLET", Some("Tari-universe"))
+        );
+        assert_eq!(
+            split_wallet_worker("WALLET/Tari-universe"),
+            ("WALLET", Some("Tari-universe"))
+        );
+        // A trailing separator is not a worker: the address parser should see it.
+        assert_eq!(split_wallet_worker("WALLET."), ("WALLET.", None));
+        // The last separator wins, so a dotted rig name survives.
+        assert_eq!(split_wallet_worker("WALLET.a.b"), ("WALLET.a", Some("b")));
+    }
+
+    #[test]
+    fn a_wallet_may_carry_its_worker_instead_of_worker_id() {
+        let mut cfg = Config::default();
+        // LuckyPool's separator, the shape Universe passes.
+        cfg.mining.wallet_address = "WALLET.Tari-universe".into();
+        cfg.pool.push(PoolEntry {
+            work_source: "stratum".into(),
+            url: "p:1".into(),
+            enabled: true,
+            worker_id: String::new(),
+            wallet_address: String::new(),
+            worker_separator: ".".into(),
+            pass: String::new(),
+        });
+        assert!(cfg.validate_for_mining().is_ok());
+        // Kryptex's separator works the same way, which is the point.
+        cfg.mining.wallet_address = "WALLET/Tari-universe".into();
+        assert!(cfg.validate_for_mining().is_ok());
+        assert_eq!(cfg.miner_identity(), "Tari-universe");
+
+        // Naming the worker twice is rejected rather than sent to the pool.
+        cfg.pool[0].worker_id = "rig2".into();
+        let err = cfg.validate_for_mining().unwrap_err();
+        assert!(err.contains("names the worker twice"), "{err}");
+
+        // A separator with nothing in front of it is a mistake, not a worker.
+        cfg.pool[0].worker_id = String::new();
+        cfg.mining.wallet_address = "/Tari-universe".into();
+        let err = cfg.validate_for_mining().unwrap_err();
+        assert!(err.contains("only a worker"), "{err}");
     }
 
     #[test]

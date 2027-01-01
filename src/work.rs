@@ -96,7 +96,10 @@ async fn fetch_work(
 ) -> anyhow::Result<Work> {
     let network =
         crate::config::parse_network(&cfg_snapshot.node.network).map_err(|e| anyhow::anyhow!(e))?;
-    let wallet_address = parse_wallet_address(wallet, network)?;
+    // Solo mode pays the wallet directly, so the worker a pool-shaped string may carry
+    // (`<wallet>.<worker>`) is not part of the address; pool mode never reaches here.
+    let (wallet_body, _worker) = crate::config::split_wallet_worker(wallet);
+    let wallet_address = parse_wallet_address(wallet_body, network)?;
 
     let template_response = client
         .get_new_block_template(cuckaroo_request())

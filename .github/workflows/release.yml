@@ -98,7 +98,7 @@ jobs:
           rustup target add x86_64-pc-windows-msvc
 
       - name: Install CUDA toolkit
-        uses: Jimver/cuda-toolkit@v0.2.22
+        uses: Jimver/cuda-toolkit@v0.2.36
         with:
           # 12.8 = minimum toolkit that targets sm_120; matches the Linux build.
           cuda: "12.8.2"

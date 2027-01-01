@@ -182,3 +182,9 @@ jobs:
             dist/edgecase-v*-windows-x86_64.zip
             dist/SHA256SUMS
           generate_release_notes: true
+          # Re-running a published tag must not fail: overwrite updates the
+          # existing release in place. A rebuild from the same tag is
+          # byte-identical, so consumers pinning SHA256SUMS see no change; a
+          # re-pointed tag replaces its assets instead of erroring on the
+          # existing release.
+          overwrite: true

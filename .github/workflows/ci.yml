@@ -1,10 +1,11 @@
-# Manual/PR quality gate for the Rust host (same shape as xtminer ci.yml).
-# Runs on pull requests and on workflow_dispatch only; main pushes do not
-# spend Actions minutes; run it by hand before tagging.
-# The CUDA solver is not built here: release.yml compiles it at tag time in a
+# Quality gate for the Rust host (same shape as xtminer ci.yml).
+# Runs on pushes to main, pull requests and workflow_dispatch; self-hosted
+# runners spend no Actions minutes. Fork PRs are skipped by each job's guard:
+# untrusted code must not run with this account's toolchains and caches. The
+# CUDA solver is not built here: release.yml compiles it at tag time in a
 # nvidia/cuda container (fatbin + per-arch), and a per-push nvcc leg would add
 # ~15 min of toolkit install/build for little signal. What this enforces on
-# every PR or manual run:
+# every push, PR or manual run:
 #   - fmt + clippy (0 warnings, -D warnings) + tests on Linux, stable toolchain
 #   - MSRV 1.93 test leg (rust-version in Cargo.toml; the tari dep tree rejects
 #     anything older, see the rust-version comment in Cargo.toml)
@@ -17,6 +18,8 @@
 name: ci
 
 on:
+  push:
+    branches: [main]
   pull_request: {}
   workflow_dispatch: {}
 
@@ -26,6 +29,7 @@ concurrency:
 
 jobs:
   linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v5
@@ -58,6 +62,7 @@ jobs:
           cargo +1.93 test
 
   windows-msvc:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Windows]
     steps:
       - uses: actions/checkout@v5

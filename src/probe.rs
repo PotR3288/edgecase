@@ -475,10 +475,22 @@ mod tests {
         drop(f);
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
-        let report = run(stub.to_str().unwrap(), &[0], -1);
+        // ETXTBSY: another test thread can fork between the write above and
+        // the exec below, and that child inherits the still-open write fd, so
+        // execve answers "Text file busy" (os error 26). The condition clears
+        // as soon as that child execs or exits, so retry briefly instead of
+        // asserting on a scheduling accident.
+        let mut report = run(stub.to_str().unwrap(), &[0], -1);
+        for _ in 0..40 {
+            if report.count == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            report = run(stub.to_str().unwrap(), &[0], -1);
+        }
         let _ = std::fs::remove_dir_all(&dir);
 
-        assert_eq!(report.count, 1);
+        assert_eq!(report.count, 1, "spawn failed: {:?}", report.error);
         assert!(report.all_ok, "stub reports a solve: {:?}", report.devices);
         assert_eq!(report.devices[0].layout, Layout::Static);
         assert!(!report.solver.is_empty());

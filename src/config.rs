@@ -1590,9 +1590,13 @@ mod tests {
 
     #[test]
     fn sample_config_parses() {
-        // Keep in sync with config-sample.toml.
-        let toml_str = std::fs::read_to_string("config-sample.toml")
-            .expect("config-sample.toml missing from repo root");
+        // Keep in sync with config-sample.toml. Resolved from the crate root,
+        // not the ambient cwd: cargo runs tests as threads in ONE process, so
+        // a test that changes the process cwd (or reads through it) makes
+        // every cwd-relative file lookup order-dependent.
+        let toml_str =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config-sample.toml"))
+                .expect("config-sample.toml missing from repo root");
         let cfg: Config = toml::from_str(&toml_str).unwrap();
         assert_eq!(cfg.node.network, "mainnet");
     }

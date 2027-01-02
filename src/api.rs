@@ -924,18 +924,22 @@ mod tests {
 
     #[test]
     fn log_tail_reads_real_file_chronological() {
+        // The tail logic is nexus code and takes the path directly, so this
+        // hands it an absolute path. Going through log_tail_response would
+        // mean set_current_dir, and the cwd is process-global: cargo runs the
+        // tests as threads, so any test that resolves the cwd at the same
+        // moment (log_route_gated_by_auth) or another cwd test could observe
+        // the swap and read the wrong file.
         let dir = std::env::temp_dir().join(format!("edgecase-log-tail-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let path = dir.join("logs").join("miner.log");
         let lines = (1..=250)
             .map(|i| format!("2026-10-12 line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(dir.join("logs").join("miner.log"), &lines).unwrap();
+        std::fs::write(&path, &lines).unwrap();
 
-        let saved = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        let (st, v) = log_tail_response("lines=100");
-        std::env::set_current_dir(saved).unwrap();
+        let (st, v) = nexus::api::log_tail_of_file("lines=100", &path);
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(st, 200);
@@ -957,13 +961,12 @@ mod tests {
 
     #[test]
     fn log_tail_missing_file_is_500() {
+        // Absolute path, same reason as the test above: no process-global cwd.
         let dir =
             std::env::temp_dir().join(format!("edgecase-log-tail-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let saved = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        let (st, v) = log_tail_response("lines=50");
-        std::env::set_current_dir(saved).unwrap();
+        let path = dir.join("logs").join("miner.log");
+        let (st, v) = nexus::api::log_tail_of_file("lines=50", &path);
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(st, 500);

@@ -1,2 +1,0 @@
-cargo:rerun-if-changed=proto/base_node.proto
-cargo:rerun-if-changed=proto

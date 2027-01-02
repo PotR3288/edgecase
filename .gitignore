@@ -1,5 +1,7 @@
-# Rust build output
+# Rust build output. target-ubi8 is the UBI8 container build tree; it was
+# committed by accident and dominated the repo (3.2k files, 740 MB).
 target/
+target-ubi8/
 
 # Local install / scratch trees
 bin/

@@ -49,12 +49,16 @@ jobs:
       # ── Solver (CUDA fatbin sm_86 + sm_89 + sm_120 + PTX@sm_120, plus the
       #    per-arch tuned builds that carry arch-specific flags) ─────────────
       - name: Build solver (fatbin + per-arch) in CUDA 12.8 UBI8 container (glibc 2.28)
-        uses: docker://nvidia/cuda:12.8.2-devel-ubi8
-        with:
-          entrypoint: /bin/bash
-          args: >-
-            -c "export PATH=/usr/local/cuda/bin:\\$PATH && nvcc --version | grep release &&
-                bash build.sh fatbin && bash build.sh sm_86 && bash build.sh sm_89 && bash build.sh sm_120"
+        # Runs the container as the runner user: `uses: docker://` runs as root and leaves
+        # root-owned objects in the workspace, which the next run's checkout cannot delete.
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "$PWD:$PWD" -w "$PWD" \
+            nvidia/cuda:12.8.2-devel-ubi8 \
+            /bin/bash -c 'export PATH=/usr/local/cuda/bin:$PATH && nvcc --version | grep release &&
+              bash build.sh fatbin && bash build.sh sm_86 && bash build.sh sm_89 && bash build.sh sm_120'
 
       # ── Package + publish ────────────────────────────────────────────────
       - name: Assemble tarball

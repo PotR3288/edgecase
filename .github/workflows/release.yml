@@ -121,8 +121,14 @@ jobs:
         run: |
           $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
           # CUDA 12.8's host_config.h refuses any host compiler newer than VS 2022, and a
-          # runner that also carries VS 2026 otherwise hands nvcc the newer one. Enter the
-          # v143 toolset environment so nvcc picks it up from PATH/VCINSTALLDIR.
+          # runner that also carries VS 2026 otherwise hands nvcc the newer one. The
+          # runner's service wrapper may have preloaded another toolset's vcvars, and
+          # vcvars64 keeps an inherited VSINSTALLDIR, so clear those first, then enter the
+          # v143 environment.
+          foreach ($name in 'VSINSTALLDIR', 'VCINSTALLDIR', 'VCToolsInstallDir', 'VCToolsVersion',
+                            'VSCMD_ARG_TGT_ARCH', 'VSCMD_VER', 'VisualStudioVersion') {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+          }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs2022 = & $vswhere -latest -version "[17.0,18.0)" -products * -property installationPath |
             Select-Object -First 1

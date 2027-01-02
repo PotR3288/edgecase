@@ -116,6 +116,15 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
+          # CUDA 12.8's host_config.h refuses any host compiler newer than VS 2022, and a
+          # runner that also carries VS 2026 otherwise picks that one up and fails with
+          # "unsupported Microsoft Visual Studio version". Name the v143 toolset explicitly.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $cl = & $vswhere -latest -version "[17.0,18.0)" -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe" |
+            Select-Object -First 1
+          if (-not $cl) { throw "no VS 2022 (v143) host compiler found: nvcc 12.8 rejects VS 2026" }
+          $env:NVCC_PREPEND_FLAGS = "-ccbin `"$(Split-Path $cl)`""
+          Write-Host "host compiler: $cl"
           cmd /c build.bat fatbin
           cmd /c build.bat sm_86
           cmd /c build.bat sm_89

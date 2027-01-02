@@ -121,18 +121,17 @@ jobs:
         run: |
           $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
           # CUDA 12.8's host_config.h refuses any host compiler newer than VS 2022, and a
-          # runner that also carries VS 2026 otherwise picks that one up and fails with
-          # "unsupported Microsoft Visual Studio version". Name the v143 toolset explicitly.
+          # runner that also carries VS 2026 otherwise hands nvcc the newer one. Enter the
+          # v143 toolset environment so nvcc picks it up from PATH/VCINSTALLDIR.
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $cl = & $vswhere -latest -version "[17.0,18.0)" -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe" |
+          $vs2022 = & $vswhere -latest -version "[17.0,18.0)" -products * -property installationPath |
             Select-Object -First 1
-          if (-not $cl) { throw "no VS 2022 (v143) host compiler found: nvcc 12.8 rejects VS 2026" }
-          $env:NVCC_PREPEND_FLAGS = "-ccbin `"$(Split-Path $cl)`""
-          Write-Host "host compiler: $cl"
-          cmd /c build.bat fatbin
-          cmd /c build.bat sm_86
-          cmd /c build.bat sm_89
-          cmd /c build.bat sm_120
+          if (-not $vs2022) { throw "no VS 2022 toolset found: nvcc 12.8 rejects VS 2026" }
+          $vcvars = Join-Path $vs2022 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path $vcvars)) { throw "no vcvars64.bat under $vs2022" }
+          Write-Host "host toolset: $vcvars"
+          cmd /c "`"$vcvars`" >nul 2>&1 && build.bat fatbin && build.bat sm_86 && build.bat sm_89 && build.bat sm_120"
+          if ($LASTEXITCODE -ne 0) { throw "solver build failed ($LASTEXITCODE)" }
 
       # ── Package + publish ────────────────────────────────────────────────
       - name: Assemble zip
